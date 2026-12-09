@@ -3,9 +3,6 @@
 const API_BASE = 'https://edu.std-900.ist.mospolytech.ru';
 const API_URL = API_BASE + '/labs/api/dishes';
 
-// Личный ключ для доступа к заказам. Его выдают в СДО Московского Политеха.
-// Вставьте свой ключ между кавычками, например: '123e4567-e89b-12d3-a456-426655440000'
-const API_KEY = '';
 
 // Массив блюд. Он пустой, пока ответ от сервера не пришёл
 let dishes = [];
@@ -66,12 +63,36 @@ function secureUrl(url) {
 
 // Запрашивает блюда у сервера и сохраняет их в массив dishes
 async function loadDishes() {
-  const response = await fetch(API_URL);
-  if (!response.ok) {
-    throw new Error('Сервер ответил с ошибкой: ' + response.status);
+  let data;
+  try {
+    const response = await fetch(API_URL, { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    data = await response.json();
+    if (!Array.isArray(data)) throw new Error('Неверный формат каталога');
+    try {
+      sessionStorage.setItem(location.pathname.split('/')[1] + ':catalog', JSON.stringify(data));
+    } catch {
+      // Загрузка меню доступна и при выключенном хранилище.
+    }
+  } catch (error) {
+    const backup = await fetch('menu-backup.json');
+    if (!backup.ok) throw error;
+    data = await backup.json();
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(location.pathname.split('/')[1] + ':catalog'));
+      if (Array.isArray(cached)) {
+        data = cached.map(dish => {
+          const copy = data.find(item => item.name === dish.name);
+          return copy ? { ...dish, image: copy.image } : dish;
+        });
+      }
+    } catch {
+      // При первом посещении используем резервный каталог.
+    }
+    const notice = document.createElement('p');
+    notice.textContent = 'Учебный сервер временно недоступен. Показана резервная копия меню.';
+    document.querySelector('main').prepend(notice);
   }
-
-  const data = await response.json(); // ответ приходит в формате JSON
 
   dishes = data.map(function (dish) {
     return {
@@ -91,11 +112,17 @@ async function loadDishes() {
 
 // Отправляет заказ на сервер. Если сервер вернул ошибку, выбрасывает исключение
 async function sendOrder(order) {
-  if (!API_KEY) {
-    throw new Error('Не задан API-ключ. Впишите его в файл api.js');
+  const hasBackupId = Object.entries(order).some(([field, value]) =>
+    field.endsWith('_id') && typeof value === 'string' && value.startsWith('menu:')
+  );
+  if (hasBackupId) {
+    throw new Error('Оформление доступно после восстановления учебного API. Обновите страницу позже. Ваш выбор сохранён.');
   }
-
-  const response = await fetch(API_BASE + '/labs/api/orders?api_key=' + API_KEY, {
+  const key = window.prompt('Введите личный API-ключ из СДО для отправки заказа')?.trim();
+  if (!key) throw new Error('API-ключ не введён. Ваш выбор сохранён.');
+  const url = new URL('/labs/api/orders', API_BASE);
+  url.searchParams.set('api_key', key);
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(order)
